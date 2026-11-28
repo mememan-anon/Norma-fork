@@ -56,6 +56,29 @@ func TestViewOfToolOnlyHistory(t *testing.T) {
 	}
 }
 
+func TestViewPreservesLiveToolImage(t *testing.T) {
+	sess := edgeSession(t)
+	image := llm.ImageBlock("image/png", []byte("image-bytes"))
+	msgs := []llm.Message{
+		assistantWith(toolUse("t1", "view_image", `{}`)),
+		{Role: llm.RoleUser, Content: []llm.ContentBlock{{
+			Type: llm.BlockToolResult, ToolUseID: "t1",
+			Content: []llm.ContentBlock{llm.TextBlock("Image from the workspace"), image},
+		}}},
+	}
+	got := sess.View(msgs)
+	if len(got) != 2 || len(got[1].Content) != 1 {
+		t.Fatalf("unexpected view shape: %+v", got)
+	}
+	result := got[1].Content[0]
+	if result.Type != llm.BlockToolResult || !toolResultHasImage(result.Content) {
+		t.Fatalf("live image was removed from tool result: %+v", result)
+	}
+	if result.Content[1].Source == nil || result.Content[1].Source.Data != image.Source.Data {
+		t.Fatal("image payload changed during Noa projection")
+	}
+}
+
 // An assistant message carrying only thinking must survive: dropping it would
 // orphan the tool call that follows.
 func TestViewKeepsThinkingOnlyMessage(t *testing.T) {

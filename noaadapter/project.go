@@ -272,10 +272,32 @@ func rebuildBlock(b llm.ContentBlock, c noa.CoreMessage, sc *Sidecar, opts Reass
 		if opts.Tag {
 			body = tagged(body, c, opts)
 		}
-		b.Content = []llm.ContentBlock{llm.TextBlock(body)}
+		// Project uses a text placeholder for images, but an unchanged live
+		// result still has its original blocks. Preserve those blocks for the
+		// provider request. A rewritten result stays text-only so compression
+		// cannot silently reintroduce an image it removed.
+		if toolResultHasImage(b.Content) && c.Text == StripRefTag(flattenToolResult(b.Content)) {
+			b.Content = append([]llm.ContentBlock(nil), b.Content...)
+			if opts.Tag {
+				if ref := tagged("", c, opts); ref != "" {
+					b.Content = append(b.Content, llm.TextBlock(ref))
+				}
+			}
+		} else {
+			b.Content = []llm.ContentBlock{llm.TextBlock(body)}
+		}
 		b.IsError = sc.ToolResultIsError[c.ID]
 	}
 	return b
+}
+
+func toolResultHasImage(blocks []llm.ContentBlock) bool {
+	for _, b := range blocks {
+		if b.Type == llm.BlockImage || b.Type == llm.BlockToolResult && toolResultHasImage(b.Content) {
+			return true
+		}
+	}
+	return false
 }
 
 // tagged appends the ref tag when the message has an addressable ref.
