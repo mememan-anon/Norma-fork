@@ -111,6 +111,15 @@ func projectBlock(role llm.Role, b llm.ContentBlock, toolNames map[string]string
 			Text: StripRefTag(flattenToolResult(b.Content)),
 		}, true
 
+	case llm.BlockImage:
+		// noa is a text compression model: keep a placeholder so the turn is not
+		// silently dropped (images are hydrated again only on the live path).
+		r := noa.RoleAssistant
+		if role == llm.RoleUser {
+			r = noa.RoleUser
+		}
+		return noa.CoreMessage{Role: r, ContentType: noa.CTText, Text: llm.ImageElidedText}, true
+
 	default:
 		// compact_boundary and anything else the host may add: not content.
 		return noa.CoreMessage{}, false
@@ -121,8 +130,17 @@ func projectBlock(role llm.Role, b llm.ContentBlock, toolNames map[string]string
 func flattenToolResult(blocks []llm.ContentBlock) string {
 	var parts []string
 	for _, b := range blocks {
-		if b.Type == llm.BlockText && b.Text != "" {
-			parts = append(parts, b.Text)
+		switch b.Type {
+		case llm.BlockText:
+			if b.Text != "" {
+				parts = append(parts, b.Text)
+			}
+		case llm.BlockImage:
+			parts = append(parts, llm.ImageElidedText)
+		case llm.BlockToolResult:
+			if s := flattenToolResult(b.Content); s != "" {
+				parts = append(parts, s)
+			}
 		}
 	}
 	return strings.Join(parts, "\n")

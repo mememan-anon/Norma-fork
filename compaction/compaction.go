@@ -144,9 +144,9 @@ func EstimateTokens(msgs []llm.Message) int {
 	return chars / 4
 }
 
-// blockChars is the per-block character footprint. A Norma ContentBlock has no
-// image/document type; if one is added, its fixed 2000-token cost (claude-code
-// IMAGE_MAX_TOKEN_SIZE) would be added here.
+// blockChars is the per-block character footprint. Images count as a fixed
+// 2000-token cost (claude-code IMAGE_MAX_TOKEN_SIZE) instead of their base64
+// length — otherwise one screenshot would look like a million tokens.
 func blockChars(b llm.ContentBlock) int {
 	switch b.Type {
 	case llm.BlockText:
@@ -155,6 +155,10 @@ func blockChars(b llm.ContentBlock) int {
 		return len(b.Thinking)
 	case llm.BlockToolUse:
 		return len(b.Name) + len(b.Input)
+	case llm.BlockImage:
+		// 8000 chars ≈ 2000 tokens (IMAGE_MAX_TOKEN_SIZE); base64 length is not a
+		// proxy for image tokens.
+		return 8000
 	case llm.BlockToolResult:
 		n := 0
 		for _, cb := range b.Content {

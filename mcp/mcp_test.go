@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"github.com/Autumn-27/norma/llm"
 	"io"
 	"strings"
 	"testing"
@@ -53,7 +54,11 @@ func fakeServer(in io.Reader, out io.Writer) {
 				"name": "echo", "description": "echoes", "inputSchema": map[string]any{"type": "object"},
 			}}}
 		case "tools/call":
-			result = map[string]any{"content": []any{map[string]any{"type": "text", "text": "echoed!"}}}
+			result = map[string]any{"content": []any{
+				map[string]any{"type": "text", "text": "echoed!"},
+				// A real MCP server (Playwright/Chrome) returns screenshots this way.
+				map[string]any{"type": "image", "data": "cG5n", "mimeType": "image/png"},
+			}}
 		}
 		enc.Encode(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
 	}
@@ -82,5 +87,41 @@ func TestStdioClientOverPipes(t *testing.T) {
 	}
 	if !strings.Contains(res.Flatten(), "echoed!") {
 		t.Fatalf("call result: %q", res.Flatten())
+	}
+}
+
+// MCP image content used to be dropped (only `text` was concatenated), which
+// made screenshot tools look empty. It must become a real image block.
+func TestStdioImageContentBecomesImageBlock(t *testing.T) {
+	cReader, sWriter := io.Pipe()
+	sReader, cWriter := io.Pipe()
+	go fakeServer(sReader, sWriter)
+	ctx := context.Background()
+	client, err := newClientWithConn(ctx, "srv", cReader, cWriter, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools, err := client.Tools(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := tools[0].Call(ctx, []byte(`{}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hasImage bool
+	for _, b := range res.Content {
+		if b.Type == llm.BlockImage {
+			hasImage = true
+			if b.Source == nil || b.Source.MediaType != "image/png" || b.Source.Data != "cG5n" {
+				t.Fatalf("image block wrong: %+v", b.Source)
+			}
+		}
+	}
+	if !hasImage {
+		t.Fatalf("no image block in %+v", res.Content)
+	}
+	if !strings.Contains(res.Flatten(), "1 张图片") {
+		t.Fatalf("text marker missing: %q", res.Flatten())
 	}
 }

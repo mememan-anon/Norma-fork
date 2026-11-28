@@ -59,7 +59,8 @@ func ProviderSummarizer(p llm.Provider, maxOutputTokens int, nonStreaming bool) 
 // immediately so the caller can truncate and retry at a coarser granularity.
 func streamSummary(ctx context.Context, p llm.Provider, maxOut int, head []llm.Message, nonStreaming bool) (string, error) {
 	reqMsgs := make([]llm.Message, 0, len(head)+1)
-	reqMsgs = append(reqMsgs, head...)
+	// 图片转占位：摘要只读文本，重发 base64 既费钱又不提升摘要质量。
+	reqMsgs = append(reqMsgs, llm.ElideImages(head)...)
 	reqMsgs = append(reqMsgs, llm.UserText(compactPrompt))
 	req := llm.CompletionRequest{
 		System:    []string{summarySystemPrompt},

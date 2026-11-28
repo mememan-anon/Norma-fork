@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 
@@ -218,12 +219,47 @@ func (w *Writer) write(r Record) {
 // RecordMessage persists a conversation message. usage is attributed to this
 // turn (zero for non-assistant messages).
 func (w *Writer) RecordMessage(m llm.Message, usage llm.Usage) {
+	// Images are NOT persisted: one base64 screenshot is ~1MB and a resumable
+	// session would grow to gigabytes. Keep a size/media-type placeholder so a
+	// resumed transcript still shows "there was an image here".
+	m = elideTranscriptImages(m)
 	rec := Record{Type: "message", Message: &m}
 	if usage != (llm.Usage{}) {
 		u := usage
 		rec.Usage = &u
 	}
 	w.write(rec)
+}
+
+// elideTranscriptImages replaces image payloads with a compact placeholder,
+// recursing into tool_result content.
+func elideTranscriptImages(m llm.Message) llm.Message {
+	out := m
+	out.Content = elideTranscriptBlocks(m.Content)
+	return out
+}
+
+func elideTranscriptBlocks(blocks []llm.ContentBlock) []llm.ContentBlock {
+	out := make([]llm.ContentBlock, len(blocks))
+	for i, b := range blocks {
+		switch b.Type {
+		case llm.BlockImage:
+			media, kb := "image", 0
+			if b.Source != nil {
+				if b.Source.MediaType != "" {
+					media = b.Source.MediaType
+				}
+				kb = len(b.Source.Data) * 3 / 4 / 1024
+			}
+			out[i] = llm.TextBlock("[图片已省略 " + media + " ~" + strconv.Itoa(kb) + "KB]")
+		case llm.BlockToolResult:
+			b.Content = elideTranscriptBlocks(b.Content)
+			out[i] = b
+		default:
+			out[i] = b
+		}
+	}
+	return out
 }
 
 // RecordBoundary persists a compaction boundary for observability.

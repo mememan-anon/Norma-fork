@@ -7,7 +7,10 @@
 // any model reachable through either wire format.
 package llm
 
-import "encoding/json"
+import (
+	"encoding/base64"
+	"encoding/json"
+)
 
 // Role identifies the author of a message.
 type Role string
@@ -25,7 +28,40 @@ const (
 	BlockThinking   BlockType = "thinking"
 	BlockToolUse    BlockType = "tool_use"
 	BlockToolResult BlockType = "tool_result"
+	// BlockImage is an INPUT image (user turn or inside a tool_result). Models
+	// never emit it; adapters encode it per wire format (Anthropic image block,
+	// OpenAI image_url part). The neutral shape equals Anthropic's so the
+	// Anthropic adapter can marshal ContentBlock verbatim.
+	BlockImage BlockType = "image"
 )
+
+// ImageSource carries one image payload. Type is "base64" (MediaType+Data) or
+// "url" (URL); the JSON tags match Anthropic's image source object exactly.
+type ImageSource struct {
+	Type      string `json:"type"`
+	MediaType string `json:"media_type,omitempty"`
+	Data      string `json:"data,omitempty"` // base64, no data: prefix
+	URL       string `json:"url,omitempty"`
+}
+
+// ImageBlock builds an inline (base64) image block.
+func ImageBlock(mediaType string, data []byte) ContentBlock {
+	return ContentBlock{
+		Type:   BlockImage,
+		Source: &ImageSource{Type: "base64", MediaType: mediaType, Data: base64.StdEncoding.EncodeToString(data)},
+	}
+}
+
+// ImageBase64Block builds an image block from already-encoded base64 bytes
+// (MCP image content arrives that way).
+func ImageBase64Block(mediaType, b64 string) ContentBlock {
+	return ContentBlock{Type: BlockImage, Source: &ImageSource{Type: "base64", MediaType: mediaType, Data: b64}}
+}
+
+// ImageURLBlock builds a remote-URL image block.
+func ImageURLBlock(url string) ContentBlock {
+	return ContentBlock{Type: BlockImage, Source: &ImageSource{Type: "url", URL: url}}
+}
 
 // ContentBlock is one piece of message content. Which fields are populated
 // depends on Type. This is the Anthropic content-block union.
@@ -78,6 +114,9 @@ type ContentBlock struct {
 	ToolUseID string         `json:"tool_use_id,omitempty"`
 	Content   []ContentBlock `json:"content,omitempty"`
 	IsError   bool           `json:"is_error,omitempty"`
+
+	// Image (BlockImage): the payload. Unused by other block types.
+	Source *ImageSource `json:"source,omitempty"`
 }
 
 // TextBlock builds a text content block.
@@ -188,4 +227,37 @@ type CompletionRequest struct {
 	// tokens on reasoning and never replays thinking blocks (which Anthropic
 	// rejects when thinking is off).
 	Thinking string
+}
+
+// ImageElidedText is the placeholder used when an image is intentionally not
+// forwarded (summaries, transcripts). Kept ASCII-free so callers that match on
+// it stay simple.
+const ImageElidedText = "[图片]"
+
+// ElideImages returns a copy of msgs with every image block replaced by a text
+// placeholder (recursing into tool_result content). Used before summary calls:
+// the summarizer reasons over text, and re-sending base64 would pay the image
+// cost again for no benefit.
+func ElideImages(msgs []Message) []Message {
+	out := make([]Message, len(msgs))
+	for i, m := range msgs {
+		out[i] = Message{Role: m.Role, Content: elideImageBlocks(m.Content)}
+	}
+	return out
+}
+
+func elideImageBlocks(blocks []ContentBlock) []ContentBlock {
+	out := make([]ContentBlock, len(blocks))
+	for i, b := range blocks {
+		switch b.Type {
+		case BlockImage:
+			out[i] = TextBlock(ImageElidedText)
+		case BlockToolResult:
+			b.Content = elideImageBlocks(b.Content)
+			out[i] = b
+		default:
+			out[i] = b
+		}
+	}
+	return out
 }

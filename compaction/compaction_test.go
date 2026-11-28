@@ -228,3 +228,23 @@ func TestIsOverflow(t *testing.T) {
 		t.Fatal("false positive")
 	}
 }
+
+// Images count as a fixed 2000-token cost; base64 length is not a token proxy.
+func TestEstimateTokensCountsImageAsFixed(t *testing.T) {
+	big := make([]byte, 1<<20) // 1MB payload would naive-count ~350k tokens
+	msgs := []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentBlock{
+		llm.TextBlock("hi"),
+		llm.ImageBlock("image/png", big),
+	}}}
+	got := EstimateTokens(msgs)
+	if got < 1990 || got > 2100 {
+		t.Fatalf("tokens=%d, want ~2000", got)
+	}
+	// Image inside a tool_result is counted the same way.
+	tool := []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentBlock{
+		{Type: llm.BlockToolResult, ToolUseID: "t", Content: []llm.ContentBlock{llm.ImageBlock("image/png", big)}},
+	}}}
+	if got := EstimateTokens(tool); got < 1990 || got > 2100 {
+		t.Fatalf("tool_result image tokens=%d, want ~2000", got)
+	}
+}

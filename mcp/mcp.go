@@ -17,6 +17,14 @@ import (
 	"github.com/Autumn-27/norma/tool"
 )
 
+const (
+	// maxMCPImages caps images kept from one MCP result (a screenshot tool that
+	// returns a gallery must not blow the request/token budget).
+	maxMCPImages = 4
+	// maxMCPImageB64 caps one image's base64 length (~5MB decoded).
+	maxMCPImageB64 = 7 << 20
+)
+
 // ToolName builds the three-segment MCP tool name.
 func ToolName(server, name string) string { return "mcp__" + server + "__" + name }
 
@@ -231,19 +239,50 @@ func (c *Client) wrap(rt remoteTool) tool.CoreTool {
 			}
 			var res struct {
 				Content []struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
+					Type     string `json:"type"`
+					Text     string `json:"text"`
+					Data     string `json:"data"`     // image base64
+					MimeType string `json:"mimeType"` // image media type
 				} `json:"content"`
 				IsError bool `json:"isError"`
 			}
 			if err := json.Unmarshal(raw, &res); err != nil {
 				return tool.Errorf("Error: bad MCP response: " + err.Error()), nil
 			}
+			// MCP image blocks used to be dropped silently (only `text` was
+			// concatenated), which made screenshot tools look empty. Keep up to
+			// maxMCPImages per result, each at most maxMCPImageBytes decoded; the
+			// rest become a text note so the model still knows they existed.
 			var text string
+			var images []llm.ContentBlock
+			skipped := 0
 			for _, blk := range res.Content {
-				text += blk.Text
+				switch blk.Type {
+				case "image":
+					if blk.Data == "" || len(images) >= maxMCPImages || len(blk.Data) > maxMCPImageB64 {
+						skipped++
+						continue
+					}
+					mime := blk.MimeType
+					if mime == "" {
+						mime = "image/png"
+					}
+					images = append(images, llm.ImageBase64Block(mime, blk.Data))
+				default:
+					text += blk.Text
+				}
 			}
-			return tool.Result{Content: []llm.ContentBlock{llm.TextBlock(tool.Capture(tc, text))}, IsError: res.IsError}, nil
+			if len(images) > 0 || skipped > 0 {
+				text += fmt.Sprintf("\n[工具返回 %d 张图片", len(images))
+				if skipped > 0 {
+					text += fmt.Sprintf("，另有 %d 张因数量/体积超限被省略", skipped)
+				}
+				text += "]"
+			}
+			blocks := make([]llm.ContentBlock, 0, len(images)+1)
+			blocks = append(blocks, llm.TextBlock(tool.Capture(tc, text)))
+			blocks = append(blocks, images...)
+			return tool.Result{Content: blocks, IsError: res.IsError}, nil
 		},
 	})
 }

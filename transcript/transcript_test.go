@@ -3,6 +3,7 @@ package transcript
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/Autumn-27/norma/llm"
@@ -180,4 +181,30 @@ func appendRaw(path, line string) error {
 	defer f.Close()
 	_, err = f.WriteString(line)
 	return err
+}
+
+// Images must not be persisted: one screenshot is ~1MB and a resumable session
+// would grow to gigabytes. The record keeps a placeholder instead.
+func TestTranscriptElidesImages(t *testing.T) {
+	dir := t.TempDir()
+	store := NewStore(dir)
+	w := store.NewWriter("conv-image", "")
+	img := llm.ImageBlock("image/png", []byte("0123456789abcdef"))
+	w.RecordMessage(llm.Message{Role: llm.RoleUser, Content: []llm.ContentBlock{
+		llm.TextBlock("see screenshot"),
+		img,
+	}}, llm.Usage{})
+	if err := w.Err(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(store.MainPath("conv-image"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "MDEyMzQ1Njc4OWFiY2RlZg") { // base64 of the payload
+		t.Fatalf("base64 leaked into transcript: %s", raw)
+	}
+	if !strings.Contains(string(raw), "图片已省略") {
+		t.Fatalf("placeholder missing: %s", raw)
+	}
 }

@@ -431,6 +431,10 @@ func (l *loop) run() {
 				l.finish(ReasonPromptTooLong, streamErr, "")
 				return
 			}
+			if llm.IsImageError(streamErr) {
+				l.finish(ReasonImageError, streamErr, "")
+				return
+			}
 			l.finish(ReasonModelError, streamErr, "")
 			return
 		}
